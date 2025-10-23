@@ -37,23 +37,52 @@ npm install
 npm run build
 ```
 
-#### MCP Configuration in Cursor
+#### MCP Configuration
 
-Create or modify the `~/.cursor/mcp.json` file:
+This server uses **Streamable HTTP transport** for remote access.
 
+**For Deployed Server (Render, etc.)**
+
+For **Claude Code**:
+```bash
+claude mcp add --transport http toggl https://your-server.onrender.com/mcp \
+  --header "X-Toggl-Token: YOUR_TOGGL_API_TOKEN"
+```
+
+For **Cursor** - Edit `~/.cursor/mcp.json`:
 ```json
 {
   "mcpServers": {
     "toggl": {
-      "command": "node",
-      "args": ["/path/to/your/project/dist/index.js"],
-      "env": {
-        "TOGGL_API_TOKEN": "your_toggl_api_token"
+      "type": "streamable-http",
+      "url": "https://your-server.onrender.com/mcp",
+      "headers": {
+        "X-Toggl-Token": "your_toggl_api_token"
       }
     }
   }
 }
 ```
+
+**For Local Development**
+
+Run `npm run dev` and configure with `http://localhost:3000/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "toggl": {
+      "type": "streamable-http",
+      "url": "http://localhost:3000/mcp",
+      "headers": {
+        "X-Toggl-Token": "your_toggl_api_token"
+      }
+    }
+  }
+}
+```
+
+See **[DEPLOYMENT_RENDER.md](DEPLOYMENT_RENDER.md)** for full deployment instructions.
 
 #### Getting Your Toggl API Token
 

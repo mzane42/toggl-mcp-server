@@ -14,7 +14,7 @@
   "license": "MIT",
   "description": "Toggl Track MCP Server for Bamboo Team - Allows AI assistants to interact with Toggl API for time management.",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.9.0"
+    "@modelcontextprotocol/sdk": "^1.10.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

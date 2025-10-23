@@ -1,11 +1,25 @@
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { Buffer } from "buffer";
+import { createServer, IncomingMessage, ServerResponse } from "http";
+import { AsyncLocalStorage } from "async_hooks";
+
+// Create AsyncLocalStorage for per-request token context
+const tokenStorage = new AsyncLocalStorage<string>();
 
 // Basic API configuration
 const TOGGL_API_URL = "https://api.track.toggl.com/api/v9";
-const TOGGL_API_TOKEN = process.env.TOGGL_API_TOKEN || "";
+const PORT = parseInt(process.env.PORT || "3000", 10);
+
+// Helper function to get current request's token
+const getCurrentToken = (): string => {
+    const token = tokenStorage.getStore();
+    if (!token) {
+        throw new Error("Missing X-Toggl-Token header. Please provide your Toggl API token.");
+    }
+    return token;
+};
 
 // Helper function for token authentication
 const getAuthHeaderWithToken = (token: string) => {
@@ -20,17 +34,13 @@ const executeApiRequest = async <T>(
     body?: any
 ): Promise<T> => {
     try {
-        if (!TOGGL_API_TOKEN) {
-            throw new Error("Environment variable TOGGL_API_TOKEN is not set");
-        }
-        
-
+        const token = getCurrentToken();
 
         const response = await fetch(url, {
             method,
             headers: {
                 "Content-Type": "application/json",
-                "Authorization": getAuthHeaderWithToken(TOGGL_API_TOKEN)
+                "Authorization": getAuthHeaderWithToken(token)
             },
             ...(body && { body: JSON.stringify(body) })
         });
@@ -72,7 +82,7 @@ const server = new McpServer({
     version: "1.0.0"
 });
 
-// Tool to get time entries (uses API token from environment variable)
+// Tool to get time entries (uses API token from request header)
 server.tool("get_time_entries",
     {
         startDate: z.string().optional().describe('Start date/time (ISO 8601 format, e.g., 2024-04-08T00:00:00Z)'),
@@ -98,7 +108,7 @@ server.tool("get_time_entries",
             if (endDate) queryParams.append("end_date", endDate);
             if (before) queryParams.append("before", before);
             if (since) queryParams.append("since", since.toString());
-            
+
             const url = `${TOGGL_API_URL}/me/time_entries${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
             const data = await executeApiRequest(url, "GET");
             return formatResponse(data);
@@ -145,9 +155,9 @@ server.tool("create_time_entry",
         try {
             const url = `${TOGGL_API_URL}/time_entries?meta=true`;
             // Calculate duration if not provided
-            const calculatedDuration = duration !== undefined ? duration : 
+            const calculatedDuration = duration !== undefined ? duration :
                 (stop ? Math.floor((new Date(stop).getTime() - new Date(start).getTime()) / 1000) : 0);
-            
+
             const data = await executeApiRequest(url, "POST", {
                 created_with: "MCP-Bamboo-Team",
                 pid: projectId,
@@ -279,8 +289,8 @@ server.tool("get_workspaces",
 server.tool("get_workspace_projects",
     {
         workspaceId: z.number().describe('Workspace ID'),
-        active: z.boolean().optional().describe('Get only active projects'), 
-        page: z.number().optional().describe('Page number (for pagination)'), 
+        active: z.boolean().optional().describe('Get only active projects'),
+        page: z.number().optional().describe('Page number (for pagination)'),
         perPage: z.number().optional().describe('Number of items per page')
     },
     async ({ workspaceId, active, page, perPage }, extra) => {
@@ -309,12 +319,12 @@ server.tool("find_project_by_name",
         try {
             const url = `${TOGGL_API_URL}/workspaces/${workspaceId}/projects`;
             const projects = await executeApiRequest<any[]>(url, "GET");
-            
+
             const project = projects.find(p => p.name === projectName);
             if (!project) {
                 throw new Error(`Project "${projectName}" not found in workspace ${workspaceId}`);
             }
-            
+
             return formatResponse(project);
         } catch (error) {
             return handleError(error);
@@ -329,7 +339,7 @@ server.tool("bulk_create_time_entries",
         entries: z.array(z.object({
             description: z.string().describe('Entry description'),
             start: z.string().describe('Start time in ISO 8601 format'),
-            stop: z.string().describe('Stop time in ISO 8601 format'), 
+            stop: z.string().describe('Stop time in ISO 8601 format'),
             tags: z.array(z.string()).optional().describe('Array of tags'),
             projectName: z.string().optional().describe('Project name (will be resolved to project ID)'),
             projectId: z.number().optional().describe('Project ID (if known)'),
@@ -340,7 +350,7 @@ server.tool("bulk_create_time_entries",
         try {
             const results = [];
             let projectCache: Record<string, number> = {};
-            
+
             // Get all projects once to build cache
             const projectsUrl = `${TOGGL_API_URL}/workspaces/${workspaceId}/projects`;
             const projects = await executeApiRequest<any[]>(projectsUrl, "GET");
@@ -381,7 +391,7 @@ server.tool("bulk_create_time_entries",
 
                     const url = `${TOGGL_API_URL}/time_entries?meta=true`;
                     const result = await executeApiRequest<any>(url, "POST", timeEntryData);
-                    
+
                     results.push({
                         success: true,
                         entry: entry.description,
@@ -392,7 +402,7 @@ server.tool("bulk_create_time_entries",
 
                     // Small delay to respect API rate limits (1 req/sec)
                     await new Promise(resolve => setTimeout(resolve, 1000));
-                    
+
                 } catch (entryError) {
                     results.push({
                         success: false,
@@ -460,6 +470,90 @@ server.resource(
     })
 );
 
-// Start receiving messages on stdin and sending messages on stdout
-const transport = new StdioServerTransport();
-await server.connect(transport);
+// Helper function to parse JSON body
+async function parseBody(req: IncomingMessage): Promise<any> {
+    return new Promise((resolve, reject) => {
+        let body = '';
+        req.on('data', chunk => body += chunk.toString());
+        req.on('end', () => {
+            try {
+                resolve(body ? JSON.parse(body) : {});
+            } catch (error) {
+                reject(new Error('Invalid JSON'));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
+// Create HTTP server with Streamable HTTP transport
+const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    // Health check endpoint for Render
+    if (req.url === '/health' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+            status: 'ok',
+            version: '1.0.0',
+            transport: 'streamable-http'
+        }));
+        return;
+    }
+
+    // Main MCP endpoint
+    if (req.url === '/mcp' && req.method === 'POST') {
+        try {
+            // Extract Toggl API token from header
+            const togglToken = req.headers['x-toggl-token'] as string;
+
+            if (!togglToken) {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    error: 'Missing X-Toggl-Token header',
+                    message: 'Please provide your Toggl API token in the X-Toggl-Token header'
+                }));
+                return;
+            }
+
+            // Parse request body
+            const body = await parseBody(req);
+
+            // Create transport for this request
+            const transport = new StreamableHTTPServerTransport({
+                sessionIdGenerator: undefined, // Stateless mode
+                enableJsonResponse: true
+            });
+
+            // Clean up on connection close
+            res.on('close', () => {
+                transport.close();
+            });
+
+            // Run tool handlers with token context using AsyncLocalStorage
+            await tokenStorage.run(togglToken, async () => {
+                await server.connect(transport);
+                await transport.handleRequest(req, res, body);
+            });
+
+        } catch (error) {
+            console.error('MCP request error:', error);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                error: 'Internal server error',
+                message: error instanceof Error ? error.message : String(error)
+            }));
+        }
+        return;
+    }
+
+    // 404 for other endpoints
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+});
+
+// Start server
+httpServer.listen(PORT, () => {
+    console.log(`🚀 Toggl MCP Server (Streamable HTTP) listening on port ${PORT}`);
+    console.log(`📍 Health check: http://localhost:${PORT}/health`);
+    console.log(`📍 MCP endpoint: http://localhost:${PORT}/mcp`);
+    console.log(`🔐 Authentication: X-Toggl-Token header required`);
+});
